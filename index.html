@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="lt">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kalbos vertėjas — LT ⇄ EN</title>
+<meta name="theme-color" content="#8a3f22">
+<style>
+:root{--bg:#faf9f7;--card:#fff;--ink:#1c1b19;--dim:#6b6560;--line:#e4e0da;--accent:#8a3f22;--accent-ink:#fff;--warn:#8a6d22;--pend:#f3efe9}
+@media(prefers-color-scheme:dark){:root{--bg:#17161a;--card:#201f24;--ink:#edeae6;--dim:#9a948d;--line:#33313a;--accent:#d4714a;--accent-ink:#1a1014;--warn:#c9a84f;--pend:#2a2830}}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.5 ui-sans-serif,system-ui,-apple-system,Roboto,sans-serif;-webkit-text-size-adjust:100%}
+button,select,input{font:inherit;color:var(--ink)}
+button{cursor:pointer;border-radius:10px;border:1px solid var(--line);background:var(--card);padding:9px 14px}
+button:disabled{opacity:.45;cursor:default}
+.wrap{max-width:960px;margin:0 auto;padding:12px 12px 90px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<style>
+.top{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;margin:4px 0 10px}
+h1{font-size:16px;margin:0;font-weight:650;letter-spacing:-.01em;flex:1 1 auto}
+#dir{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:7px 10px;font-size:14px}
+#state{flex-basis:100%;margin:2px 0 0;font-size:13px;color:var(--dim);min-height:20px}
+</style>
+<div class="top">
+  <h1>Kalbos vertėjas</h1>
+  <select id="dir" aria-label="Kryptis">
+    <option value="lt-LT|lt|en" selected>Kalbu lietuviškai → EN</option>
+    <option value="en-US|en|lt">Speaking English → LT</option>
+  </select>
+  <p id="state">Ruošiama…</p>
+</div>
+
+<style>
+.bar{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+.bar button{font-size:14px;padding:7px 12px}
+</style>
+<div class="bar">
+  <button id="layout">Vienas po kito</button>
+  <button id="copy">Kopijuoti</button>
+  <button id="clear">Išvalyti</button>
+</div>
+
+<style>
+.head,.row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.head{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--dim);padding:0 4px 6px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--bg);z-index:2}
+#rows{display:flex;flex-direction:column;gap:8px;margin-top:10px}
+.cell{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 12px;min-width:0;overflow-wrap:anywhere}
+.cell.pending{background:var(--pend);color:var(--dim);font-style:italic}
+.cell.err{color:var(--warn)}
+.cell.err button{font-size:12px;padding:3px 9px;margin-top:6px;display:block}
+.partial .cell{border-style:dashed;color:var(--dim)}
+.empty{color:var(--dim);font-size:14px;padding:18px 4px}
+body.stacked .head{display:none}
+body.stacked .row{grid-template-columns:1fr;gap:0}
+body.stacked .cell{border-radius:0}
+body.stacked .cell:first-child{border-radius:12px 12px 0 0;border-bottom:none}
+body.stacked .cell:last-child{border-radius:0 0 12px 12px;background:var(--pend)}
+@media(max-width:430px){body:not(.stacked) .cell{padding:8px 9px;font-size:15px}}
+</style>
+<div class="head"><div id="hA">Lietuviškai</div><div id="hB">English</div></div>
+<div id="rows"></div>
+
+<style>
+.foot{position:fixed;left:0;right:0;bottom:0;padding:10px 12px calc(10px + env(safe-area-inset-bottom));background:linear-gradient(to top,var(--bg) 70%,transparent);display:flex;justify-content:center}
+#mic{background:var(--accent);color:var(--accent-ink);border-color:transparent;font-weight:600;padding:14px 30px;font-size:17px;border-radius:999px;box-shadow:0 4px 14px rgba(0,0,0,.18);min-width:190px}
+#mic.live{background:var(--card);color:var(--accent);border:2px solid var(--accent)}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--accent);margin-right:8px;vertical-align:1px}
+#mic.live .dot{animation:p 1.1s infinite}
+@keyframes p{50%{opacity:.2}}
+.note{margin-top:24px;font-size:12.5px;color:var(--dim);border-top:1px solid var(--line);padding-top:10px}
+</style>
+<p class="note">Atpažinimui ir vertimui reikia interneto. Vertimas — nemokama MyMemory paslauga (dienos limitas). Tekstas lieka tik šiame telefone.</p>
+
+</div>
+<div class="foot"><button id="mic" disabled>Ruošiama…</button></div>
+
+<script>
+(function(){
+"use strict";
+var $=function(s){return document.querySelector(s)};
+var micBtn=$("#mic"),stateEl=$("#state"),rowsEl=$("#rows"),dirSel=$("#dir");
+
+var rows=[],partial="",seq=0,stacked=false;
+var want=false,rec=null,starting=false,wake=null;
+var SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+
+function conf(){var p=dirSel.value.split("|");return{lang:p[0],from:p[1],to:p[2]}}
+
+/* ---------- storage ---------- */
+function save(){try{localStorage.setItem("vertejas",JSON.stringify({rows:rows,stacked:stacked,dir:dirSel.value}))}catch(e){}}
+function load(){try{var d=JSON.parse(localStorage.getItem("vertejas")||"{}");
+  if(Array.isArray(d.rows))rows=d.rows;
+  if(d.dir)dirSel.value=d.dir;
+  stacked=!!d.stacked;
+  rows.forEach(function(r){if(r.id>seq)seq=r.id;if(r.status==="pending")r.status="error"});
+}catch(e){}}
+
+/* ---------- render ---------- */
+function cell(text,cls){var d=document.createElement("div");d.className="cell "+(cls||"");d.textContent=text;return d}
+function render(){
+  rowsEl.textContent="";
+  if(!rows.length&&!partial){
+    var p=document.createElement("p");p.className="empty";
+    p.textContent="Paspausk mygtuką apačioje ir kalbėk. Kiekviena baigta frazė atsiras čia su vertimu greta.";
+    rowsEl.appendChild(p);return;
+  }
+  rows.forEach(function(r){
+    var row=document.createElement("div");row.className="row";
+    row.appendChild(cell(r.src,"src"));
+    if(r.status==="done")row.appendChild(cell(r.out,"out"));
+    else if(r.status==="error"){
+      var c=cell(r.msg||"Vertimas nepavyko.","err");
+      var b=document.createElement("button");b.textContent="Bandyti dar kartą";
+      b.addEventListener("click",function(){r.status="pending";r.msg="";render();enqueue(r)});
+      c.appendChild(b);row.appendChild(c);
+    } else row.appendChild(cell("verčiama…","pending"));
+    rowsEl.appendChild(row);
+  });
+  if(partial){
+    var pr=document.createElement("div");pr.className="row partial";
+    pr.appendChild(cell(partial,"src"));pr.appendChild(cell("…",""));
+    rowsEl.appendChild(pr);
+  }
+  window.scrollTo(0,document.body.scrollHeight);
+}
+
+/* ---------- translation ---------- */
+var queue=[],busy=false;
+function enqueue(r){queue.push(r);pump()}
+async function pump(){
+  if(busy||!queue.length)return;
+  busy=true;var r=queue.shift();
+  try{
+    r.out=await translate(r.src,r.from,r.to);
+    r.status=r.out?"done":"error";
+    if(!r.out)r.msg="Tuščias vertimas.";
+  }catch(e){
+    r.status="error";
+    r.msg=(e&&e.message)?String(e.message).slice(0,140):"Vertimas nepavyko.";
+  }
+  busy=false;save();render();pump();
+}
+async function translate(text,from,to){
+  if(self.Translator){
+    try{
+      var av=await Translator.availability({sourceLanguage:from,targetLanguage:to});
+      if(av==="available"){
+        var t=await Translator.create({sourceLanguage:from,targetLanguage:to});
+        var out=await t.translate(text);
+        if(out)return out.trim();
+      }
+    }catch(e){}
+  }
+  var url="https://api.mymemory.translated.net/get?q="+encodeURIComponent(text)+"&langpair="+from+"|"+to;
+  var res=await fetch(url);
+  if(!res.ok)throw new Error("Tinklo klaida ("+res.status+")");
+  var j=await res.json();
+  var out2=j&&j.responseData&&j.responseData.translatedText;
+  if(!out2||/MYMEMORY WARNING|QUOTA|INVALID/i.test(out2))
+    throw new Error(j.responseDetails||"Viršytas dienos vertimo limitas.");
+  return String(out2).trim();
+}
+
+/* ---------- recognition ---------- */
+function setLive(on){
+  micBtn.classList.toggle("live",on);
+  micBtn.innerHTML="";
+  if(on){var d=document.createElement("span");d.className="dot";micBtn.appendChild(d)}
+  micBtn.appendChild(document.createTextNode(on?"Stabdyti":"Pradėti kalbėti"));
+}
+function build(){
+  rec=new SR();
+  rec.lang=conf().lang;
+  rec.continuous=true;
+  rec.interimResults=true;
+  rec.maxAlternatives=1;
+  rec.onstart=function(){starting=false;setLive(true);stateEl.textContent="Klausausi…"};
+  rec.onresult=function(e){
+    var interim="";
+    for(var i=e.resultIndex;i<e.results.length;i++){
+      var txt=e.results[i][0].transcript;
+      if(e.results[i].isFinal){
+        var t=txt.trim();
+        if(t){
+          var c=conf();
+          var r={id:++seq,src:t,out:"",status:"pending",from:c.from,to:c.to};
+          rows.push(r);enqueue(r);
+        }
+      } else interim+=txt;
+    }
+    partial=interim.trim();save();render();
+  };
+  rec.onerror=function(e){
+    var k=e.error;
+    if(k==="no-speech"||k==="aborted")return;
+    if(k==="not-allowed"||k==="service-not-allowed"){
+      want=false;
+      stateEl.textContent="Mikrofonas uždraustas. Leisk jį Chrome nustatymuose šiai svetainei ir perkrauk puslapį.";
+    } else if(k==="network"){
+      stateEl.textContent="Atpažinimui reikia interneto ryšio.";
+    } else stateEl.textContent="Klaida: "+k;
+  };
+  rec.onend=function(){
+    partial="";render();
+    if(want){try{rec.start();starting=true}catch(e){setTimeout(function(){if(want){try{rec.start()}catch(e2){}}},350)}}
+    else{setLive(false);stateEl.textContent="Sustabdyta.";release()}
+  };
+}
+async function hold(){try{if(navigator.wakeLock&&!wake)wake=await navigator.wakeLock.request("screen")}catch(e){}}
+function release(){try{if(wake){wake.release();wake=null}}catch(e){}}
+
+micBtn.addEventListener("click",function(){
+  if(!rec)return;
+  if(want){want=false;try{rec.stop()}catch(e){}return}
+  want=true;stateEl.textContent="Jungiuosi…";
+  try{rec.start();starting=true;hold()}catch(e){
+    try{rec.stop()}catch(e2){}
+    setTimeout(function(){if(want){try{rec.start()}catch(e3){}}},300);
+  }
+});
+
+dirSel.addEventListener("change",function(){
+  var c=conf();
+  $("#hA").textContent=c.from==="lt"?"Lietuviškai":"English";
+  $("#hB").textContent=c.to==="en"?"English":"Lietuviškai";
+  if(rec)rec.lang=c.lang;
+  if(want){try{rec.stop()}catch(e){}}
+  save();
+});
+
+/* ---------- buttons ---------- */
+$("#layout").addEventListener("click",function(e){
+  stacked=!stacked;document.body.classList.toggle("stacked",stacked);
+  e.target.textContent=stacked?"Du stulpeliai":"Vienas po kito";save();
+});
+$("#copy").addEventListener("click",async function(e){
+  var txt=rows.map(function(r){return r.src+"\n"+(r.out||"—")}).join("\n\n");
+  try{await navigator.clipboard.writeText(txt);e.target.textContent="Nukopijuota"}
+  catch(err){e.target.textContent="Nepavyko"}
+  setTimeout(function(){e.target.textContent="Kopijuoti"},1600);
+});
+$("#clear").addEventListener("click",function(){
+  if(!rows.length)return;
+  rows=[];partial="";queue.length=0;seq=0;save();render();
+});
+
+/* ---------- boot ---------- */
+load();
+document.body.classList.toggle("stacked",stacked);
+$("#layout").textContent=stacked?"Du stulpeliai":"Vienas po kito";
+var c0=conf();
+$("#hA").textContent=c0.from==="lt"?"Lietuviškai":"English";
+$("#hB").textContent=c0.to==="en"?"English":"Lietuviškai";
+render();
+
+if(!SR){
+  micBtn.textContent="Naršyklė nepalaiko";
+  stateEl.textContent="Ši naršyklė neturi kalbos atpažinimo. Android: naudok Chrome.";
+} else if(!window.isSecureContext){
+  micBtn.textContent="Reikia https";
+  stateEl.textContent="Mikrofonas veikia tik per https adresą. Atidarytas iš failo puslapis mikrofono negaus.";
+} else {
+  build();
+  micBtn.disabled=false;setLive(false);
+  stateEl.textContent="Paruošta. Paspausk ir kalbėk.";
+}
+})();
+</script>
+</body>
+</html>
