@@ -75,7 +75,7 @@ body.stacked .cell:last-child{border-radius:0 0 12px 12px;background:var(--pend)
 @keyframes p{50%{opacity:.2}}
 .note{margin-top:24px;font-size:12.5px;color:var(--dim);border-top:1px solid var(--line);padding-top:10px}
 </style>
-<p class="note">Atpažinimui ir vertimui reikia interneto. Vertimas — nemokama MyMemory paslauga (dienos limitas). Tekstas lieka tik šiame telefone.</p>
+<p class="note">Atpažinimui ir vertimui reikia interneto. Vertimas — Google variklis, atsarginis MyMemory. Tekstas lieka tik šiame telefone.</p>
 
 </div>
 <div class="foot"><button id="mic" disabled>Ruošiama…</button></div>
@@ -86,13 +86,13 @@ body.stacked .cell:last-child{border-radius:0 0 12px 12px;background:var(--pend)
 var $=function(s){return document.querySelector(s)};
 var micBtn=$("#mic"),stateEl=$("#state"),rowsEl=$("#rows"),dirSel=$("#dir");
 
-var rows=[],partial="",seq=0,stacked=false;
-var want=false,rec=null,starting=false,wake=null;
+var rows=[],interim="",seq=0,stacked=false;
+var want=false,rec=null,wake=null;
+var holdText="",holdTimer=null,MERGE_MS=1300;
 var SR=window.SpeechRecognition||window.webkitSpeechRecognition;
 
 function conf(){var p=dirSel.value.split("|");return{lang:p[0],from:p[1],to:p[2]}}
 
-/* ---------- storage ---------- */
 function save(){try{localStorage.setItem("vertejas",JSON.stringify({rows:rows,stacked:stacked,dir:dirSel.value}))}catch(e){}}
 function load(){try{var d=JSON.parse(localStorage.getItem("vertejas")||"{}");
   if(Array.isArray(d.rows))rows=d.rows;
@@ -101,13 +101,13 @@ function load(){try{var d=JSON.parse(localStorage.getItem("vertejas")||"{}");
   rows.forEach(function(r){if(r.id>seq)seq=r.id;if(r.status==="pending")r.status="error"});
 }catch(e){}}
 
-/* ---------- render ---------- */
 function cell(text,cls){var d=document.createElement("div");d.className="cell "+(cls||"");d.textContent=text;return d}
 function render(){
   rowsEl.textContent="";
-  if(!rows.length&&!partial){
+  var live=(holdText+" "+interim).trim();
+  if(!rows.length&&!live){
     var p=document.createElement("p");p.className="empty";
-    p.textContent="Paspausk mygtuką apačioje ir kalbėk. Kiekviena baigta frazė atsiras čia su vertimu greta.";
+    p.textContent="Paspausk mygtuką apačioje ir kalbėk. Kiekviena baigta mintis atsiras čia su vertimu greta.";
     rowsEl.appendChild(p);return;
   }
   rows.forEach(function(r){
@@ -122,15 +122,42 @@ function render(){
     } else row.appendChild(cell("verčiama…","pending"));
     rowsEl.appendChild(row);
   });
-  if(partial){
+  if(live){
     var pr=document.createElement("div");pr.className="row partial";
-    pr.appendChild(cell(partial,"src"));pr.appendChild(cell("…",""));
+    pr.appendChild(cell(live,"src"));pr.appendChild(cell("…",""));
     rowsEl.appendChild(pr);
   }
   window.scrollTo(0,document.body.scrollHeight);
 }
 
-/* ---------- translation ---------- */
+async function viaGoogle(text,from,to){
+  var url="https://translate.googleapis.com/translate_a/single?client=gtx&dt=t&sl="+
+    encodeURIComponent(from)+"&tl="+encodeURIComponent(to)+"&q="+encodeURIComponent(text);
+  var res=await fetch(url);
+  if(!res.ok)throw new Error("g"+res.status);
+  var j=await res.json();
+  if(!j||!Array.isArray(j[0]))throw new Error("gformat");
+  var out="";
+  for(var i=0;i<j[0].length;i++){if(j[0][i]&&typeof j[0][i][0]==="string")out+=j[0][i][0]}
+  out=out.trim();
+  if(!out)throw new Error("gempty");
+  return out;
+}
+async function viaMyMemory(text,from,to){
+  var url="https://api.mymemory.translated.net/get?q="+encodeURIComponent(text)+"&langpair="+from+"|"+to;
+  var res=await fetch(url);
+  if(!res.ok)throw new Error("Tinklo klaida ("+res.status+")");
+  var j=await res.json();
+  var out=j&&j.responseData&&j.responseData.translatedText;
+  if(!out||/MYMEMORY WARNING|QUOTA|INVALID/i.test(out))
+    throw new Error(j&&j.responseDetails?j.responseDetails:"Virsytas dienos vertimo limitas.");
+  return String(out).trim();
+}
+async function translate(text,from,to){
+  try{return await viaGoogle(text,from,to)}catch(e){}
+  return await viaMyMemory(text,from,to);
+}
+
 var queue=[],busy=false;
 function enqueue(r){queue.push(r);pump()}
 async function pump(){
@@ -146,28 +173,22 @@ async function pump(){
   }
   busy=false;save();render();pump();
 }
-async function translate(text,from,to){
-  if(self.Translator){
-    try{
-      var av=await Translator.availability({sourceLanguage:from,targetLanguage:to});
-      if(av==="available"){
-        var t=await Translator.create({sourceLanguage:from,targetLanguage:to});
-        var out=await t.translate(text);
-        if(out)return out.trim();
-      }
-    }catch(e){}
-  }
-  var url="https://api.mymemory.translated.net/get?q="+encodeURIComponent(text)+"&langpair="+from+"|"+to;
-  var res=await fetch(url);
-  if(!res.ok)throw new Error("Tinklo klaida ("+res.status+")");
-  var j=await res.json();
-  var out2=j&&j.responseData&&j.responseData.translatedText;
-  if(!out2||/MYMEMORY WARNING|QUOTA|INVALID/i.test(out2))
-    throw new Error(j.responseDetails||"Viršytas dienos vertimo limitas.");
-  return String(out2).trim();
+
+function holdFinal(t){
+  holdText=holdText?(holdText+" "+t):t;
+  if(holdTimer)clearTimeout(holdTimer);
+  holdTimer=setTimeout(flush,MERGE_MS);
+  render();
+}
+function flush(){
+  if(holdTimer){clearTimeout(holdTimer);holdTimer=null}
+  var t=holdText.trim();holdText="";
+  if(!t){render();return}
+  var c=conf();
+  var r={id:++seq,src:t,out:"",status:"pending",from:c.from,to:c.to};
+  rows.push(r);save();render();enqueue(r);
 }
 
-/* ---------- recognition ---------- */
 function setLive(on){
   micBtn.classList.toggle("live",on);
   micBtn.innerHTML="";
@@ -180,21 +201,15 @@ function build(){
   rec.continuous=true;
   rec.interimResults=true;
   rec.maxAlternatives=1;
-  rec.onstart=function(){starting=false;setLive(true);stateEl.textContent="Klausausi…"};
+  rec.onstart=function(){setLive(true);stateEl.textContent="Klausausi…"};
   rec.onresult=function(e){
-    var interim="";
+    var iv="";
     for(var i=e.resultIndex;i<e.results.length;i++){
       var txt=e.results[i][0].transcript;
-      if(e.results[i].isFinal){
-        var t=txt.trim();
-        if(t){
-          var c=conf();
-          var r={id:++seq,src:t,out:"",status:"pending",from:c.from,to:c.to};
-          rows.push(r);enqueue(r);
-        }
-      } else interim+=txt;
+      if(e.results[i].isFinal){var t=txt.trim();if(t)holdFinal(t)}
+      else iv+=txt;
     }
-    partial=interim.trim();save();render();
+    interim=iv.trim();render();
   };
   rec.onerror=function(e){
     var k=e.error;
@@ -207,9 +222,10 @@ function build(){
     } else stateEl.textContent="Klaida: "+k;
   };
   rec.onend=function(){
-    partial="";render();
-    if(want){try{rec.start();starting=true}catch(e){setTimeout(function(){if(want){try{rec.start()}catch(e2){}}},350)}}
-    else{setLive(false);stateEl.textContent="Sustabdyta.";release()}
+    interim="";
+    if(want){try{rec.start()}catch(e){setTimeout(function(){if(want){try{rec.start()}catch(e2){}}},350)}}
+    else{flush();setLive(false);stateEl.textContent="Sustabdyta.";release()}
+    render();
   };
 }
 async function hold(){try{if(navigator.wakeLock&&!wake)wake=await navigator.wakeLock.request("screen")}catch(e){}}
@@ -219,13 +235,14 @@ micBtn.addEventListener("click",function(){
   if(!rec)return;
   if(want){want=false;try{rec.stop()}catch(e){}return}
   want=true;stateEl.textContent="Jungiuosi…";
-  try{rec.start();starting=true;hold()}catch(e){
+  try{rec.start();hold()}catch(e){
     try{rec.stop()}catch(e2){}
     setTimeout(function(){if(want){try{rec.start()}catch(e3){}}},300);
   }
 });
 
 dirSel.addEventListener("change",function(){
+  flush();
   var c=conf();
   $("#hA").textContent=c.from==="lt"?"Lietuviškai":"English";
   $("#hB").textContent=c.to==="en"?"English":"Lietuviškai";
@@ -234,7 +251,6 @@ dirSel.addEventListener("change",function(){
   save();
 });
 
-/* ---------- buttons ---------- */
 $("#layout").addEventListener("click",function(e){
   stacked=!stacked;document.body.classList.toggle("stacked",stacked);
   e.target.textContent=stacked?"Du stulpeliai":"Vienas po kito";save();
@@ -247,10 +263,9 @@ $("#copy").addEventListener("click",async function(e){
 });
 $("#clear").addEventListener("click",function(){
   if(!rows.length)return;
-  rows=[];partial="";queue.length=0;seq=0;save();render();
+  rows=[];interim="";holdText="";queue.length=0;seq=0;save();render();
 });
 
-/* ---------- boot ---------- */
 load();
 document.body.classList.toggle("stacked",stacked);
 $("#layout").textContent=stacked?"Du stulpeliai":"Vienas po kito";
@@ -264,7 +279,7 @@ if(!SR){
   stateEl.textContent="Ši naršyklė neturi kalbos atpažinimo. Android: naudok Chrome.";
 } else if(!window.isSecureContext){
   micBtn.textContent="Reikia https";
-  stateEl.textContent="Mikrofonas veikia tik per https adresą. Atidarytas iš failo puslapis mikrofono negaus.";
+  stateEl.textContent="Mikrofonas veikia tik per https adresą.";
 } else {
   build();
   micBtn.disabled=false;setLive(false);
